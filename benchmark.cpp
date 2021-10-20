@@ -156,7 +156,7 @@ int main(int argc, char** argv) {
 
     } else if (string(argv[1]).compare("-b") == 0) {
         cout << "Benchmarking buffered succinct bitvector" << endl;
-        benchmark_bv<b_suc_bv>(n, P);
+        benchmark_bv<suc_bv>(n, P);
     } else
         help();
 }
