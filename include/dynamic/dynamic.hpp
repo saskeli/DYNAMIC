@@ -26,7 +26,7 @@
 #include "dynamic/internal/wm_string.hpp"
 #include "dynamic/internal/fm_index.hpp"
 
-#include "dynamic/internal/bit_vector/bv.hpp"
+#include "dynamic/internal/bit_vector/movable_bv.hpp"
 
 namespace dyn{
 
@@ -53,7 +53,7 @@ typedef gap_bitvector<packed_spsi> gap_bv;
  * dynamic succinct bitvector (about 1.1n bits)
  */
 //typedef succinct_bitvector<spsi<packed_bit_vector,8192,16>> suc_bv;
-typedef bv::bv suc_bv;
+typedef bv::movable_bv suc_bv;
 
 /*
  * succinct/compressed dynamic string implemented with wavelet trees.

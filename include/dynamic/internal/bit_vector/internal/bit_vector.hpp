@@ -37,7 +37,7 @@ namespace bv {
 template <class leaf, class node, class allocator, uint32_t leaf_size,
           uint8_t branches, class dtype, bool aggressive_realloc = false,
           bool compressed = false>
-class bit_vector {
+class bit_vector : uncopyable {
    private:
     bool root_is_leaf_ = true;      ///< Value indicating whether the root is in
                                     ///< `n_root_` or `l_root_`.
@@ -273,19 +273,6 @@ class bit_vector {
         }
     }
 
-    void insert0(dtype index) {
-        insert(index, false);
-    }
-
-    void insert1(dtype index) {
-        insert(index, true);
-    }
-
-    void push_back(bool val) {
-        dtype size = root_is_leaf_ ? l_root_->size() : n_root_->size();
-        insert(size, val);
-    }
-
     /**
      * @brief Remove element at "index".
      *
@@ -394,21 +381,6 @@ class bit_vector {
         return !root_is_leaf_ ? n_root_->rank(index) : l_root_->rank(index);
     }
 
-    dtype rank(dtype index, bool val) const {
-        if (val) {
-            return rank(index);
-        }
-        return rank0(index);
-    }
-
-    dtype rank1(dtype index) const {
-        return rank(index);
-    }
-
-    dtype rank0(dtype index) const {
-        return index - rank(index);
-    }
-
     /**
      * @brief Index of the count<sup>th</sup> 1-bit in the data structure
      *
@@ -424,33 +396,7 @@ class bit_vector {
      * \mathrm{bv}[j]\right) =  \f$ count.
      */
     dtype select(dtype count) const {
-        return !root_is_leaf_ ? n_root_->select(count + 1) : l_root_->select(count + 1);
-    }
-
-    dtype select(dtype count, bool val) const {
-        if (val) {
-            return select(count);
-        }
-        return select0(count);
-    }
-
-    dtype select1(dtype count) const {
-        return select(count);
-    }
-
-    dtype select0(dtype count) const {
-        count++;
-        dtype a = 0;
-        dtype b = root_is_leaf_ ? l_root_->size() : n_root_->size();
-        while (a < b) {
-            dtype m = (a + b) / 2;
-            if (rank0(m) < count) {
-                a = m + 1;
-            } else {
-                b = m;
-            }
-        }
-        return a - 1;
+        return !root_is_leaf_ ? n_root_->select(count) : l_root_->select(count);
     }
 
     /**
