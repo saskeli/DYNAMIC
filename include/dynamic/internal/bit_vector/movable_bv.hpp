@@ -3,15 +3,35 @@
 namespace bv {
 
 class movable_bv {
-   private:
+   public:
+
     bv* sup_root;
 
-   public:
     movable_bv() { 
         sup_root = new bv(); 
     }
 
-    ~movable_bv() { delete sup_root; }
+    ~movable_bv() { 
+        if (sup_root != NULL) {
+            delete sup_root; 
+        }
+    }
+
+    movable_bv(const movable_bv& other) {
+        movable_bv o = const_cast<movable_bv&>(other);
+        sup_root = o.sup_root;
+        o.sup_root = NULL;
+    }
+
+    movable_bv(movable_bv& other) {
+        sup_root = other.sup_root;
+        other.sup_root = NULL;
+    }
+
+    movable_bv& operator=(movable_bv other) {
+        std::swap(sup_root, other.sup_root);
+        return *this;
+    }
 
     void insert(uint64_t index, bool value) { 
         sup_root->insert(index, value); 
