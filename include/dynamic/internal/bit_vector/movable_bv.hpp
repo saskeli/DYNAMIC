@@ -11,15 +11,15 @@ typedef simple_bv<16, 16384, 64, true, true, false> bak;
 class movable_bv {
    public:
 
-    simple_bv<16, 4096, 64, true, true, true>* sup_root;
-    //bv* sup_root;
+    //simple_bv<16, 4096, 64, true, true, true>* sup_root;
+    bv* sup_root;
 #ifdef VERIFY_BV
     bak* bak_root;
 #endif
 
     movable_bv() { 
-        //sup_root = new bv();
-        sup_root = new simple_bv<16, 4096, 64, true, true, true>(); 
+        sup_root = new bv();
+        //sup_root = new simple_bv<16, 4096, 64, true, true, true>(); 
 #ifdef VERIFY_BV
         bak_root = new bak();
 #endif
