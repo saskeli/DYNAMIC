@@ -129,12 +129,12 @@ int main(int argc,char** argv) {
 
 	ulint bitsize = lz77.bit_size();
 
-	cout << endl << "done" << endl;
-	cout << " Total time: " << (double)sec << " seconds" << endl;
-	cout << " Size of the structures (bits): " << bitsize << endl;
-	cout << " Size of the structures (Bytes): " << bitsize/8 << endl;
-	cout << " Size of the structures (KB): " << (bitsize/8)/1024 << endl;
-	cout << " Size of the structures (MB): " << ((bitsize/8)/1024)/1024 << endl;
+	cerr << endl << "done" << endl;
+	cerr << " Total time: " << (double)sec << " seconds" << endl;
+	cerr << " Size of the structures (bits): " << bitsize << endl;
+	cerr << " Size of the structures (Bytes): " << bitsize/8 << endl;
+	cerr << " Size of the structures (KB): " << (bitsize/8)/1024 << endl;
+	cerr << " Size of the structures (MB): " << ((bitsize/8)/1024)/1024 << endl;
 
 
 }
