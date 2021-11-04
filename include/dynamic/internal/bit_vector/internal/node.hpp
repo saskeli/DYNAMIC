@@ -14,6 +14,8 @@
 #include "branch_selection.hpp"
 #include "uncopyable.hpp"
 
+//#include "deb.hpp"
+
 namespace bv {
 
 /**
@@ -193,17 +195,19 @@ class node : uncopyable {
             leaf_type* child =
                 reinterpret_cast<leaf_type*>(children_[child_index]);
             if constexpr (compressed) {
-                if (!child->can_set()) {
+                if (child->is_compressed() && child->need_realloc()) {
                     dtype cap = child->capacity();
-                    if (cap * WORD_BITS >= leaf_size) {
+                    dtype n_cap = child->desired_capacity();
+                    if (cap * WORD_BITS >= leaf_size || n_cap * WORD_BITS >= leaf_size) {
                         rebalance_leaf(child_index, child, alloc);
                     } else {
                         children_[child_index] = alloc->reallocate_leaf(
-                            child, cap, child->desired_capacity());
+                            child, cap, n_cap);
                     }
                     child_index = child_sizes_.find(index + 1);
                     child =
                         reinterpret_cast<leaf_type*>(children_[child_index]);
+                    [[unlikely]] (void(0));
                 }
             }
             index -= child_index != 0 ? child_sizes_.get(child_index - 1) : 0;
@@ -661,7 +665,8 @@ class node : uncopyable {
      */
     void print(bool internal_only = true) const {
         std::cout << "{\n\"type\": \"node\",\n"
-                  << "\"has_leaves\": " << (has_leaves() ? "true" : "false") << ",\n"
+                  << "\"has_leaves\": " << (has_leaves() ? "true" : "false")
+                  << ",\n"
                   << "\"child_count\": " << int(child_count_) << ",\n"
                   << "\"size\": " << size() << ",\n"
                   << "\"child_sizes\": [";
@@ -729,7 +734,7 @@ class node : uncopyable {
    private:
     /**
      * @brief Splits a leaf with `n > leaf_size` elements into 2 leaves with
-     * rougly half of the encoded content each.
+     * part of the encoded content each.
      *
      * Intended for use with compressed leaves where a leaf can contain a bigger
      * slice of the universe encoded into less than `leaf_size` bits.
@@ -742,26 +747,34 @@ class node : uncopyable {
      */
     template <class allocator>
     void split_leaf(uint8_t index, leaf_type* leaf, allocator* alloc) {
-        leaf_type* sibling = alloc->template allocate_leaf<leaf_type>(
-            4 + leaf_size / (2 * WORD_BITS));
-        sibling->transfer_capacity(leaf, leaf_size / (2 * WORD_BITS));
+        dtype cap = leaf->capacity();
+        //leaf->print(false);
+        //std::cout << std::endl;
+        leaf_type* sibling = alloc->template allocate_leaf<leaf_type>(cap);
+        sibling->transfer_capacity(leaf);
         if constexpr (aggressive_realloc) {
-            dtype cap = leaf->capacity();
+            cap = leaf->capacity();
             dtype n_cap = leaf->desired_capacity();
             if (n_cap < cap) {
                 leaf = alloc->reallocate_leaf(leaf, cap, n_cap);
             }
+            cap = sibling->capacity();
+            n_cap = sibling->desired_capacity();
+            if (n_cap < cap) {
+                sibling = alloc->reallocate_leaf(sibling, cap, n_cap);
+            }
         }
+        //sibling->print(false);
+        //std::cout << std::endl;
+        //leaf->print(false);
+        //std::cout << std::endl;
         for (dtype i = child_count_; i > index + 1u; i--) {
             children_[i] = children_[i - 1];
         }
-        std::cout << "3: has_leaves() = " << has_leaves() << std::endl;
-        child_sizes_.append(index, child_count_, leaf->size(), sibling->size());
-        std::cout << "4: has_leaves() = " << has_leaves() << std::endl;
-        child_sums_.append(index, child_count_, leaf->size(), sibling->size());
-        std::cout << "5: has_leaves() = " << has_leaves() << std::endl;        
-        children_[index] = leaf;
-        children_[index + 1] = sibling;
+        children_[index] = sibling;
+        children_[index + 1] = leaf;
+        child_sizes_.insert(index + 1, child_count_, leaf->size());
+        child_sums_.insert(index + 1, child_count_, leaf->p_sum());
         child_count_++;
     }
 
@@ -785,10 +798,16 @@ class node : uncopyable {
      */
     template <class allocator>
     void rebalance_leaf(uint8_t index, leaf_type* leaf, allocator* alloc) {
+        //if (!compressed && do_debug) {
+        //        std::cout << "Rebalancing leaf " << int(index) << ":" << std::endl;
+        //}
         if constexpr (compressed) {
             // Leaf contains a sufficiently large partition of the universe that
             // it can just be split into 2.
             if (leaf->size() > leaf_size) {
+                //if (compressed && do_debug) {
+                //    std::cout << " split" << std::endl;
+                //}
                 split_leaf(index, leaf, alloc);
                 return;
             }
@@ -806,7 +825,7 @@ class node : uncopyable {
             }
             [[likely]] (void(0));
         }
-        // Number of leaves that can fir in the "right" sibling (with potential
+        // Number of leaves that can fit in the "right" sibling (with potential
         // reallocation).
         uint32_t r_cap = 0;
         if (index < child_count_ - 1) {
@@ -832,31 +851,74 @@ class node : uncopyable {
                 a_child = reinterpret_cast<leaf_type*>(children_[0]);
                 b_child = reinterpret_cast<leaf_type*>(children_[1]);
                 dtype n_elem = (a_child->size() + (leaf_size - r_cap)) / 3;
-                n_cap = 2 + n_elem / WORD_BITS;
+                n_cap = 2 + (2 * leaf_size) / (3 * WORD_BITS);
                 n_cap += n_cap % 2;
                 new_child = alloc->template allocate_leaf<leaf_type>(n_cap);
                 new_child->transfer_prepend(a_child, a_child->size() - n_elem);
-                new_child->transfer_append(b_child, b_child->size() - n_elem);
+                if constexpr (compressed) {
+                    n_elem = b_child->size() - n_elem;
+                    n_elem = n_elem + new_child->size() > (2 * leaf_size) / 3 ? leaf_size / 3 : n_elem;
+                    new_child->transfer_append(b_child, n_elem);
+                } else {
+                    new_child->transfer_append(b_child, b_child->size() - n_elem);
+                }
                 [[unlikely]] index++;
             } else {
                 // If the full leaf is not the first child, a new leaf is
                 // created to the left of the full leaf.
+                //if (compressed && do_debug) {
+                //    std::cout << " split 2->3" << std::endl;
+                //}
                 a_child = reinterpret_cast<leaf_type*>(children_[index - 1]);
                 b_child = reinterpret_cast<leaf_type*>(children_[index]);
+                //if (compressed && do_debug) {
+                //    a_child->print(false);
+                //    std::cout << std::endl;
+                //    b_child->print(false);
+                //    std::cout << std::endl;
+                //}
                 dtype n_elem = ((leaf_size - l_cap) + b_child->size()) / 3;
-                n_cap = 2 + n_elem / WORD_BITS;
+                n_cap = 2 + (2 * leaf_size) / (3 * WORD_BITS);
                 n_cap += n_cap % 2;
                 new_child = alloc->template allocate_leaf<leaf_type>(n_cap);
+                //if (compressed && do_debug) {
+                //    std::cout << "Yoinking " << (b_child->size() - n_elem) << " elems from the right" << std::endl;
+                //}
                 new_child->transfer_append(b_child, b_child->size() - n_elem);
-                new_child->transfer_prepend(a_child, a_child->size() - n_elem);
+                if constexpr (compressed) {
+                    n_elem = a_child->size() - n_elem;
+                    n_elem = n_elem + new_child->size() > (2 * leaf_size) / 3 ? leaf_size / 3 : n_elem;
+                    //if (do_debug) {
+                    //    std::cout << "Yoinking " << n_elem << " elems from the left" << std::endl;
+                    //}
+                    new_child->transfer_prepend(a_child, n_elem);
+                } else {
+                    //if (do_debug) {
+                    //    std::cout << "Yoinking " << n_elem << " elems from the left" << std::endl;
+                    //}
+                    new_child->transfer_prepend(a_child, a_child->size() - n_elem);
+                }
+                //if (compressed && do_debug) {
+                //    a_child->print(false);
+                //    std::cout << std::endl;
+                //    new_child->print(false);
+                //    std::cout << std::endl;
+                //    b_child->print(false);
+                //    std::cout << std::endl;
+                //}
+                a_child->validate();
+                new_child->validate();
+                b_child->validate();
             }
             if constexpr (aggressive_realloc) {
                 uint64_t cap = a_child->capacity();
+                n_cap = a_child->desired_capacity();
                 if (cap > n_cap) {
                     a_child = alloc->reallocate_leaf(a_child, cap, n_cap);
                     [[unlikely]] children_[index - 1] = a_child;
                 }
                 cap = b_child->capacity();
+                n_cap = b_child->desired_capacity();
                 if (cap > n_cap) {
                     b_child = alloc->reallocate_leaf(b_child, cap, n_cap);
                     [[unlikely]] children_[index] = b_child;
@@ -875,10 +937,18 @@ class node : uncopyable {
         } else if (r_cap > l_cap) {
             // Right sibling has more space than the left sibling. Move elements
             // to right sibling
+            
             leaf_type* sibling =
                 reinterpret_cast<leaf_type*>(children_[index + 1]);
+            //if (!compressed && do_debug) {
+            //    std::cout << "Scooting right" << std::endl;
+            //    //leaf->print(false);
+            //    //std::cout << std::endl;
+            //    //sibling->print(false);
+            //    //std::cout << std::endl;
+            //}
             uint32_t n_size = sibling->size() + r_cap / 2;
-            if (sibling->capacity() * WORD_BITS < n_size) {
+            if (sibling->capacity() * WORD_BITS <= n_size) {
                 n_size = n_size / WORD_BITS + 1;
                 n_size += n_size % 2;
                 n_size = n_size * WORD_BITS <= leaf_size
@@ -889,15 +959,17 @@ class node : uncopyable {
                 sibling = reinterpret_cast<leaf_type*>(children_[index + 1]);
             }
             sibling->transfer_prepend(leaf, r_cap / 2);
-            if constexpr (aggressive_realloc) {
-                uint32_t cap = leaf->capacity();
-                uint32_t l_size = leaf->size();
-                if (cap * WORD_BITS > l_size + 4 * WORD_BITS) {
-                    uint32_t n_cap = 2 + l_size / WORD_BITS;
-                    n_cap += n_cap % 2;
-                    leaf = alloc->reallocate_leaf(leaf, cap, n_cap);
-                    [[unlikely]] children_[index] = leaf;
-                }
+            uint32_t cap = leaf->capacity();
+            uint32_t n_cap = leaf->desired_capacity();
+            if (cap > n_cap) {
+                leaf = alloc->reallocate_leaf(leaf, cap, n_cap);
+                [[unlikely]] children_[index] = leaf;
+            }
+            cap = sibling->capacity();
+            n_cap = sibling->desired_capacity();
+            if (cap > n_cap) {
+                sibling = alloc->reallocate_leaf(sibling, cap, n_cap);
+                [[unlikely]] children_[index + 1] = sibling;
             }
             child_sizes_.set(
                 index, index != 0 ? child_sizes_.get(index - 1) + leaf->size()
@@ -905,13 +977,27 @@ class node : uncopyable {
             child_sums_.set(
                 index, index != 0 ? child_sums_.get(index - 1) + leaf->p_sum()
                                   : leaf->p_sum());
+            //if (!compressed && do_debug) {
+            //    std::cout << "scooted right" << std::endl;
+            //    //leaf->print(false);
+            //    //std::cout << std::endl;
+            //    //sibling->print(false);
+            //    //std::cout << std::endl;
+            //}
         } else {
             // Left sibling has more space than the right sibling. Move elements
             // to the left sibling.
             leaf_type* sibling =
                 reinterpret_cast<leaf_type*>(children_[index - 1]);
+            //if (!compressed && do_debug) {
+            //    std::cout << "Scooting left" << std::endl;
+            //    //sibling->print(false);
+            //    //std::cout << std::endl;
+            //    //leaf->print(false);
+            //    //std::cout << std::endl;
+            //}
             uint32_t n_size = sibling->size() + l_cap / 2;
-            if (sibling->capacity() * WORD_BITS < n_size) {
+            if (sibling->capacity() * WORD_BITS <= n_size) {
                 n_size = n_size / WORD_BITS + 1;
                 n_size += n_size % 2;
                 n_size = n_size * WORD_BITS <= leaf_size
@@ -922,15 +1008,17 @@ class node : uncopyable {
                 sibling = reinterpret_cast<leaf_type*>(children_[index - 1]);
             }
             sibling->transfer_append(leaf, l_cap / 2);
-            if constexpr (aggressive_realloc) {
-                uint32_t cap = leaf->capacity();
-                uint32_t l_size = leaf->size();
-                if (cap * WORD_BITS > l_size + 4 * WORD_BITS) {
-                    uint32_t n_cap = 2 + l_size / WORD_BITS;
-                    n_cap += n_cap % 2;
-                    leaf = alloc->reallocate_leaf(leaf, cap, n_cap);
-                    [[unlikely]] children_[index] = leaf;
-                }
+            uint32_t cap = leaf->capacity();
+            uint32_t n_cap = leaf->desired_capacity();
+            if (cap > n_cap) {
+                leaf = alloc->reallocate_leaf(leaf, cap, n_cap);
+                [[unlikely]] children_[index] = leaf;
+            }
+            cap = sibling->capacity();
+            n_cap = sibling->desired_capacity();
+            if (cap > n_cap) {
+                sibling = alloc->reallocate_leaf(sibling, cap, n_cap);
+                [[unlikely]] children_[index - 1] = sibling;
             }
             child_sizes_.set(index - 1,
                              index > 1
@@ -939,6 +1027,13 @@ class node : uncopyable {
             child_sums_.set(index - 1, index > 1 ? child_sums_.get(index - 2) +
                                                        sibling->p_sum()
                                                  : sibling->p_sum());
+            //if (!compressed && do_debug) {
+            //    std::cout << "Scooted left" << std::endl;
+            //    //sibling->print(false);
+            //    //std::cout << std::endl;
+            //    //leaf->print(false);
+            //    //std::cout << std::endl;
+            //}
             [[likely]] (void(0));
         }
     }
@@ -958,45 +1053,54 @@ class node : uncopyable {
     void leaf_insert(dtype index, bool value, allocator* alloc) {
         uint8_t child_index = child_sizes_.find(index);
         leaf_type* child = reinterpret_cast<leaf_type*>(children_[child_index]);
+        //if (!compressed && do_debug){
+        //    std::cout << "leaf insert" << std::endl;
+        //    child->print();
+        //    std::cout << std::endl;
+        //}
         if (child->need_realloc()) {
+            //if (!compressed && do_debug) {
+            //    std::cout << "Need realloc" << std::endl;
+            //}
             dtype cap = child->capacity();
+            dtype n_cap = child->desired_capacity();
             if constexpr (compressed) {
                 if (child->is_compressed()) {
                     if ((child->size() >= (~uint32_t(0) >> 1)) ||
-                        (cap * WORD_BITS >= leaf_size)) {
-                        split_leaf(child_index, child, alloc);
-                    } else {
-                        dtype n_cap = child->desired_capacity();
-                        if (n_cap > leaf_size / WORD_BITS) {
-                            split_leaf(child_index, child, alloc);
-                            [[unlikely]] (void(0));
-                        } else {
-                            children_[child_index] =
-                                alloc->reallocate_leaf(child, cap, n_cap);
-                        }
-                        [[likely]] (void(0));
-                    }
-                } else {
-                    if (cap * WORD_BITS >= leaf_size) {
+                        (n_cap * WORD_BITS > leaf_size)) {
                         rebalance_leaf(child_index, child, alloc);
                     } else {
                         children_[child_index] =
-                            alloc->reallocate_leaf(child, cap, cap + 2);
+                            alloc->reallocate_leaf(child, cap, n_cap);
+                        [[likely]] (void(0));
+                    }
+                } else {
+                    if (n_cap * WORD_BITS > leaf_size) {
+                        rebalance_leaf(child_index, child, alloc);
+                    } else {
+                        children_[child_index] =
+                            alloc->reallocate_leaf(child, cap, n_cap);
                         [[likely]] (void(0));
                     }
                 }
             } else {
-                if (cap * WORD_BITS >= leaf_size) {
+                if (n_cap * WORD_BITS > leaf_size) {
                     rebalance_leaf(child_index, child, alloc);
                 } else {
                     children_[child_index] =
-                        alloc->reallocate_leaf(child, cap, cap + 2);
+                        alloc->reallocate_leaf(child, cap, n_cap);
                     [[likely]] (void(0));
                 }
             }
             child_index = child_sizes_.find(index);
             child = reinterpret_cast<leaf_type*>(children_[child_index]);
+            [[unlikely]] (void(0));
         }
+        //if (!compressed && do_debug) {
+        //    std::cout << "After possible realloc" << std::endl;
+        //    child->print();
+        //    std::cout << std::endl;
+        //}
         if (child_index != 0) {
             [[likely]] index -= child_sizes_.get(child_index - 1);
         }

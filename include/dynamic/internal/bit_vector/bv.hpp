@@ -97,7 +97,7 @@ using small_bv = bit_vector<
  *
  * Buffer size = 8, leaf size = 2^14 and branching factor = 64
  */
-typedef simple_bv<8, 16384, 64> bv;
+typedef simple_bv<8, 16384, 64, true, true, false> bv;
 }  // namespace bv
 
 #endif

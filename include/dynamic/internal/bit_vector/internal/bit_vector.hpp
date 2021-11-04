@@ -82,12 +82,11 @@ class bit_vector : uncopyable {
      * children.
      */
     void split_leaf() {
-        leaf* sibling = allocator_->template allocate_leaf<leaf>(
-            4 + leaf_size / (2 * WORD_BITS));
+        dtype cap = l_root_->capacity();
+        leaf* sibling = allocator_->template allocate_leaf<leaf>(cap);
         if constexpr (compressed) {
             if (l_root_->size() > leaf_size) {
-                sibling->transfer_capacity(l_root_,
-                                           leaf_size / (2 * WORD_BITS));
+                sibling->transfer_capacity(l_root_);
             } else {
                 sibling->transfer_append(l_root_, leaf_size / 2);
             }
@@ -95,10 +94,16 @@ class bit_vector : uncopyable {
             sibling->transfer_append(l_root_, leaf_size / 2);
         }
         if constexpr (aggressive_realloc) {
-            dtype cap = l_root_->capacity();
+            cap = l_root_->capacity();
             dtype n_cap = l_root_->desired_capacity();
             if (n_cap < cap) {
                 l_root_ = allocator_->reallocate_leaf(l_root_, cap, n_cap);
+                [[likely]] (void(0));
+            }
+            cap = sibling->capacity();
+            n_cap = sibling->desired_capacity();
+            if (n_cap < cap) {
+                sibling = allocator_->reallocate_leaf(sibling, cap, n_cap);
                 [[likely]] (void(0));
             }
         }
@@ -123,8 +128,7 @@ class bit_vector : uncopyable {
     bit_vector(allocator* alloc, dtype size = 0, bool value = false) {
         allocator_ = alloc;
         if constexpr (compressed) {
-            l_root_->template allocate_leaf<leaf>(leaf_size / (2 * WORD_BITS),
-                                                  size, value);
+            l_root_->template allocate_leaf<leaf>(2, size, value);
             return;
         }
         if (size > 0 || value == true) {
@@ -133,8 +137,7 @@ class bit_vector : uncopyable {
                       << std::endl;
             [[unlikely]] exit(1);
         }
-        l_root_ = allocator_->template allocate_leaf<leaf>(leaf_size /
-                                                           (2 * WORD_BITS));
+        l_root_ = allocator_->template allocate_leaf<leaf>(2);
     }
 
     /**
@@ -147,8 +150,7 @@ class bit_vector : uncopyable {
         allocator_ = new allocator();
         owned_allocator_ = true;
         if constexpr (compressed) {
-            l_root_ = allocator_->template allocate_leaf<leaf>(
-                leaf_size / (2 * WORD_BITS), size, value);
+            l_root_ = allocator_->template allocate_leaf<leaf>(2, size, value);
             return;
         }
         if (size > 0 || value == true) {
@@ -157,8 +159,7 @@ class bit_vector : uncopyable {
                       << std::endl;
             [[unlikely]] exit(1);
         }
-        l_root_ = allocator_->template allocate_leaf<leaf>(leaf_size /
-                                                           (2 * WORD_BITS));
+        l_root_ = allocator_->template allocate_leaf<leaf>(2);
     }
 
     /**
@@ -246,21 +247,36 @@ class bit_vector : uncopyable {
         if (root_is_leaf_) {
             if (l_root_->need_realloc()) {
                 dtype cap = l_root_->capacity();
-                if (cap >= leaf_size / WORD_BITS ||
-                    l_root_->size() >= ((~uint32_t(0)) >> 1)) {
-                    split_leaf();
-                    n_root_->insert(index, value, allocator_);
-                } else {
-                    dtype n_cap = l_root_->desired_capacity();
-                    if constexpr (compressed) {
-                        if (n_cap > leaf_size / WORD_BITS) {
+                if constexpr (compressed) {
+                    if ((cap * WORD_BITS >= leaf_size) ||
+                        (l_root_->size() >= ((~uint32_t(0)) >> 1))) {
+                        split_leaf();
+                        n_root_->insert(index, value, allocator_);
+                    } else {
+                        dtype n_cap = l_root_->desired_capacity();
+                        if (n_cap * WORD_BITS > leaf_size) {
                             split_leaf();
                             n_root_->insert(index, value, allocator_);
                             [[unlikely]] return;
                         }
+                        l_root_ = allocator_->reallocate_leaf(l_root_, cap, n_cap);
+                        [[likely]] l_root_->insert(index, value);
                     }
-                    l_root_ = allocator_->reallocate_leaf(l_root_, cap, n_cap);
-                    [[likely]] l_root_->insert(index, value);
+                } else {
+                    if (cap * WORD_BITS >= leaf_size) {
+                        split_leaf();
+                        n_root_->insert(index, value, allocator_);
+                    } else {
+                        dtype n_cap = l_root_->desired_capacity();
+                        if (n_cap * WORD_BITS > leaf_size) {
+                            split_leaf();
+                            n_root_->insert(index, value, allocator_);
+                        } else {
+                            l_root_ = allocator_->reallocate_leaf(l_root_, cap, n_cap);
+                            [[likely]] l_root_->insert(index, value);
+                        }
+                        [[likely]] (void(0));
+                    }
                 }
             } else {
                 [[likely]] l_root_->insert(index, value);
@@ -414,7 +430,7 @@ class bit_vector : uncopyable {
     void set(dtype index, bool value) {
         if (root_is_leaf_) {
             if constexpr (compressed) {
-                if (!l_root_->can_set()) {
+                if (l_root_->is_compressed() && l_root_->need_realloc()) {
                     dtype cap = l_root_->capacity();
                     if (cap * WORD_BITS >= leaf_size ||
                         l_root_->size() >= ((~uint32_t(0)) >> 1)) {
@@ -500,6 +516,7 @@ class bit_vector : uncopyable {
      * since assertions will be `(void(0))`ed out.
      */
     void validate() const {
+#ifndef NDEBUG
         if (owned_allocator_) {
             uint64_t allocs = allocator_->live_allocations();
             if (root_is_leaf_) {
@@ -513,6 +530,7 @@ class bit_vector : uncopyable {
             else
                 n_root_->validate();
         }
+#endif
     }
 
     /**
